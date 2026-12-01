@@ -17,7 +17,9 @@ class OmniWheelHardware : public hardware_interface::SystemInterface
 public:
     OmniWheelHardware() = default;
 
-    hardware_interface::CallbackReturn on_init(hardware_interface::HardwareComponentInterfaceParams & params);
+    // Must match ros2_control's signature exactly (const &), or this is never called and the
+    // serial_port / baud_rate from the URDF are ignored. `override` makes a mismatch a build error.
+    hardware_interface::CallbackReturn on_init(const hardware_interface::HardwareComponentInterfaceParams & params) override;
 
     std::vector<hardware_interface::StateInterface> export_state_interfaces() override;
     std::vector<hardware_interface::CommandInterface> export_command_interfaces() override;

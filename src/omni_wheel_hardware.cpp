@@ -31,7 +31,7 @@ namespace otto_hardware {
     constexpr size_t FR = 3;  // front_right_wheel_joint
 
 
-    hardware_interface::CallbackReturn OmniWheelHardware::on_init(hardware_interface::HardwareComponentInterfaceParams & params){
+    hardware_interface::CallbackReturn OmniWheelHardware::on_init(const hardware_interface::HardwareComponentInterfaceParams & params){
         /*  Things that need to occur:
             - URDF ros2_control tag parameters are put into variables 
             - verify that the joints have the correct number and type of command/state interfaces
