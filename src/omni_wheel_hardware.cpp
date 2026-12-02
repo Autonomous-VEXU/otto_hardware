@@ -10,36 +10,21 @@
 #include <iomanip>
 #include <sstream>
 
+#include "otto_hardware/vex_protocol.hpp"
 #include "seriallib.h"
 
 serialib serial;
 
 namespace otto_hardware {
 
+    using namespace vex_protocol;
+
     static std::string serial_port = "/dev/ttyTHS1";
     static int baud = 115200;
 
-    static std::vector<uint8_t> rx_buf; 
+    static std::vector<uint8_t> rx_buf;
 
-    constexpr uint64_t SEND_CMD = 0xFEFAABCD1234BEEF;
-    constexpr uint64_t GET_POS  = 0xF23BDEAD6789ACBD;
-    constexpr uint64_t GET_VEL  = 0xF81CB3924EA7C0CA;
-
-    #pragma pack(push, 1)  // Force 1-byte alignment (removes all padding)
-    struct MotorVelocities { 
-        uint64_t magic; 
-        float fl; 
-        float fr; 
-        float bl; 
-        float br; 
-        float intake_1; 
-        float intake_2; 
-        float intake_3; 
-    };
-    #pragma pack(pop)   // Restore original compiler alignment settings
-
-
-    hardware_interface::CallbackReturn OmniWheelHardware::on_init(hardware_interface::HardwareComponentInterfaceParams & params){
+    hardware_interface::CallbackReturn OmniWheelHardware::on_init(const hardware_interface::HardwareComponentInterfaceParams & params){
         /*  Things that need to occur:
             - URDF ros2_control tag parameters are put into variables 
             - verify that the joints have the correct number and type of command/state interfaces
@@ -141,8 +126,6 @@ namespace otto_hardware {
             return hardware_interface::return_type::ERROR;
         }
         
-        const size_t packet_size = sizeof(MotorVelocities);
-
         int available = serial.available();
         if (available > 0) {
             RCLCPP_DEBUG(rclcpp::get_logger("OmniWheelHardware"), "bytes available: %d", available);
@@ -155,52 +138,27 @@ namespace otto_hardware {
             }
         }
 
-        if (rx_buf.size() >= packet_size) {
-            // RCLCPP_INFO(rclcpp::get_logger("OmniWheelHardware"), "processing buffer, size: %zu", rx_buf.size());
-            
-            size_t idx = 0;
-            // look through everyhting in buffer
-            // look at buffer so that the newest packet is what is read
-            while (rx_buf.size() - idx >= packet_size) {
-                uint64_t magic;
-                std::memcpy(&magic, rx_buf.data() + idx, sizeof(uint64_t));
-                
-
-                if (magic != GET_VEL && magic != GET_POS) { // move forward if not start of a packet
-                    ++idx;
-                    continue;
-                }
-
-                // complete packet
-                MotorVelocities mv;
-                std::memcpy(&mv, rx_buf.data() + idx, packet_size);
-                idx += packet_size;
-
-                if (mv.magic == GET_VEL) {
-                    vel_[0] = mv.fl;
-                    vel_[1] = mv.fr;
-                    vel_[2] = mv.bl;
-                    vel_[3] = mv.br;
-                    intake_vel_[0] = mv.intake_1;
-                    intake_vel_[1] = mv.intake_2;
-                    intake_vel_[2] = mv.intake_3;
-                } else if (mv.magic == GET_POS) {
-                    pos_[0] = mv.fl;
-                    pos_[1] = mv.fr;
-                    pos_[2] = mv.bl;
-                    pos_[3] = mv.br;
-                    intake_pos_[0] = mv.intake_1;
-                    intake_pos_[1] = mv.intake_2;
-                    intake_pos_[2] = mv.intake_3;
-                } else {
-                    break; // should never run (ideally)
-                }
+        // packets are applied oldest first, so the newest one is what is kept
+        consume_packets(rx_buf, [this](const MotorVelocities & mv) {
+            if (mv.magic == GET_VEL) {
+                vel_[0] = mv.fl;
+                vel_[1] = mv.fr;
+                vel_[2] = mv.bl;
+                vel_[3] = mv.br;
+                intake_vel_[0] = mv.intake_1;
+                intake_vel_[1] = mv.intake_2;
+                intake_vel_[2] = mv.intake_3;
+            } else if (mv.magic == GET_POS) {
+                pos_[0] = mv.fl;
+                pos_[1] = mv.fr;
+                pos_[2] = mv.bl;
+                pos_[3] = mv.br;
+                intake_pos_[0] = mv.intake_1;
+                intake_pos_[1] = mv.intake_2;
+                intake_pos_[2] = mv.intake_3;
             }
+        });
 
-            // clear used and skipped packets
-            rx_buf.erase(rx_buf.begin(), rx_buf.begin() + idx);
-        }
-        
         return hardware_interface::return_type::OK;
     }
 
@@ -223,7 +181,18 @@ namespace otto_hardware {
         mv.intake_2 = intake_cmd_[1];
         mv.intake_3 = intake_cmd_[2];
 
-        serial.writeBytes(&mv, sizeof(MotorVelocities)); 
+        // A failed write (nothing reading the other end) is reported but not fatal,
+        // so the controllers keep running and recover once the brain is back.
+        static size_t failed_writes = 0;
+        if (serial.writeBytes(as_bytes(mv), PACKET_SIZE) != 1) {
+            if (failed_writes++ % 100 == 0) {
+                RCLCPP_WARN(rclcpp::get_logger("OmniWheelHardware"),
+                    "Write to %s failed (%zu so far): is the brain reading the port?", serial_port.c_str(), failed_writes);
+            }
+        } else if (failed_writes > 0) {
+            RCLCPP_INFO(rclcpp::get_logger("OmniWheelHardware"), "Writes to %s working again", serial_port.c_str());
+            failed_writes = 0;
+        }
         
         return hardware_interface::return_type::OK;
     }
